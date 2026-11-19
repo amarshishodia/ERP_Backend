@@ -1,4 +1,4 @@
-const { getPagination } = require("../../../utils/query");
+const { getPagination, getDateRangeFilter } = require("../../../utils/query");
 const { getCompanyId } = require("../../../utils/company");
 const prisma = require("../../../utils/prisma");
 const { allocateDocumentNumber } = require("../../../utils/documentSeries");
@@ -20,6 +20,7 @@ const createSingleQuotation = async (req, res) => {
       document_type: "quotation",
       series_id: req.body.document_series_id,
       requested_number: req.body.invoiceNumber,
+      requested_prefix: req.body.prefix,
     });
 
     // Check if invoice number is already taken
@@ -248,29 +249,30 @@ const getAllQuotation = async (req, res) => {
     }
 
     const { skip, limit } = getPagination(req.query);
-    const startdate = req.query.startdate;
-    const enddate = req.query.enddate;
+    const dateFilter = getDateRangeFilter(req.query);
 
     const quotations = await prisma.quotationInvoice.findMany({
       where: {
-        date: {
-          gte: new Date(startdate),
-          lte: new Date(enddate),
-        },
+        date: dateFilter,
         company_id: companyId,
+        ...(req.query.user ? { user_id: Number(req.query.user) } : {}),
+        ...(req.query.customer ? { customer_id: Number(req.query.customer) } : {}),
       },
       include: {
         customer: true,
         user: true,
         quotationInvoiceProduct: {
           include: {
-            product: true,
+            product: {
+              include: {
+                book_publisher: true,
+                product_currency: true,
+              },
+            },
           },
         },
       },
-      orderBy: {
-        id: "desc",
-      },
+      orderBy: [{ date: "desc" }, { id: "desc" }],
       skip: Number(skip),
       take: Number(limit),
     });
@@ -301,7 +303,12 @@ const getSingleQuotation = async (req, res) => {
         user: true,
         quotationInvoiceProduct: {
           include: {
-            product: true,
+            product: {
+              include: {
+                book_publisher: true,
+                product_currency: true,
+              },
+            },
           },
         },
       },
@@ -547,7 +554,38 @@ const updateSingleQuotation = async (req, res) => {
       return res.status(404).json({ message: 'Quotation not found.' });
     }
 
-    // Numbering is managed by document_series; do not allow changing prefix/number here.
+    // Allow editing prefix / invoice number (with uniqueness check)
+    const nextPrefix =
+      req.body.prefix != null && String(req.body.prefix).trim() !== ""
+        ? String(req.body.prefix)
+        : existingQuotation.prefix;
+    const rawNum =
+      req.body.invoiceNumber != null && req.body.invoiceNumber !== ""
+        ? Number(req.body.invoiceNumber)
+        : req.body.invoice_number != null && req.body.invoice_number !== ""
+          ? Number(req.body.invoice_number)
+          : existingQuotation.invoice_number;
+    const nextInvoiceNumber =
+      Number.isFinite(rawNum) && rawNum >= 1
+        ? Math.floor(rawNum)
+        : existingQuotation.invoice_number;
+
+    if (
+      nextPrefix !== existingQuotation.prefix ||
+      nextInvoiceNumber !== existingQuotation.invoice_number
+    ) {
+      const duplicate = await prisma.quotationInvoice.findFirst({
+        where: {
+          company_id: companyIdNum,
+          prefix: nextPrefix,
+          invoice_number: nextInvoiceNumber,
+          NOT: { id: existingQuotation.id },
+        },
+      });
+      if (duplicate) {
+        return res.status(400).json({ message: "Invoice number is already taken." });
+      }
+    }
 
     // Calculate totals
     let totalSalePrice = 0;
@@ -710,10 +748,10 @@ const updateSingleQuotation = async (req, res) => {
           },
         },
         note: req.body.note,
-        invoice_number: existingQuotation.invoice_number,
+        invoice_number: nextInvoiceNumber,
         invoice_order_date: req.body.orderDate,
         invoice_order_number: req.body.orderNumber,
-        prefix: existingQuotation.prefix,
+        prefix: nextPrefix,
         // Update the related products
         quotationInvoiceProduct: {
           deleteMany: {},

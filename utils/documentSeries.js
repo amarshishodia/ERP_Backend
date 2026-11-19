@@ -3,8 +3,15 @@ const prisma = require("./prisma");
 /**
  * Atomically allocate next number for a document series.
  * Returns { series, prefix, invoice_number }.
+ * Optional requested_prefix overrides the series prefix for this document only.
  */
-async function allocateDocumentNumber({ company_id, document_type, series_id, requested_number }) {
+async function allocateDocumentNumber({
+  company_id,
+  document_type,
+  series_id,
+  requested_number,
+  requested_prefix,
+}) {
   const companyIdNum = Number(company_id);
   if (!Number.isFinite(companyIdNum)) throw new Error("Invalid company_id");
 
@@ -47,9 +54,14 @@ async function allocateDocumentNumber({ company_id, document_type, series_id, re
       data: { next_number },
     });
 
+    const customPrefix =
+      requested_prefix != null && String(requested_prefix).trim() !== ""
+        ? String(requested_prefix)
+        : null;
+
     return {
       series,
-      prefix: series.prefix,
+      prefix: customPrefix != null ? customPrefix : series.prefix,
       invoice_number,
     };
   });

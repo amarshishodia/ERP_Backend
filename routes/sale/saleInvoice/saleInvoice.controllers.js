@@ -1,4 +1,4 @@
-const { getPagination } = require("../../../utils/query");
+const { getPagination, getDateRangeFilter } = require("../../../utils/query");
 const { getCompanyId } = require("../../../utils/company");
 const prisma = require("../../../utils/prisma");
 const { createTransactionWithSubAccounts } = require("../../../utils/transactionHelper");
@@ -25,6 +25,7 @@ const createSingleSaleInvoice = async (req, res) => {
       document_type: "sale_invoice",
       series_id: req.body.document_series_id,
       requested_number: req.body.invoiceNumber,
+      requested_prefix: req.body.prefix,
     });
 
     // Check if invoice number is already taken (safety)
@@ -476,7 +477,14 @@ const getAllSaleInvoice = async (req, res) => {
     res.json(aggregations);
   } else {
     const { skip, limit } = getPagination(req.query);
+    const dateFilter = getDateRangeFilter(req.query);
     try {
+      const listWhere = {
+        date: dateFilter,
+        company_id: companyId,
+      };
+      if (req.query.user) listWhere.user_id = Number(req.query.user);
+      if (req.query.customer) listWhere.customer_id = Number(req.query.customer);
       let aggregations, saleInvoices;
       if (req.query.user) {
         if (req.query.count) {
@@ -496,14 +504,7 @@ const getAllSaleInvoice = async (req, res) => {
                 profit: true,
               },
 
-              where: {
-                date: {
-                  gte: new Date(req.query.startdate),
-                  lte: new Date(req.query.enddate),
-                },
-                user_id: Number(req.query.user),
-                company_id: companyId,
-              },
+              where: listWhere,
             }),
             // get saleInvoice paginated and by start and end date
             prisma.saleInvoice.findMany({
@@ -546,14 +547,7 @@ const getAllSaleInvoice = async (req, res) => {
                   },
                 },
               },
-              where: {
-                date: {
-                  gte: new Date(req.query.startdate),
-                  lte: new Date(req.query.enddate),
-                },
-                user_id: Number(req.query.user),
-                company_id: companyId,
-              },
+              where: listWhere,
             }),
           ]);
         } else {
@@ -573,14 +567,7 @@ const getAllSaleInvoice = async (req, res) => {
                 profit: true,
               },
 
-              where: {
-                date: {
-                  gte: new Date(req.query.startdate),
-                  lte: new Date(req.query.enddate),
-                },
-                user_id: Number(req.query.user),
-                company_id: companyId,
-              },
+              where: listWhere,
             }),
             // get saleInvoice paginated and by start and end date
             prisma.saleInvoice.findMany({
@@ -620,14 +607,7 @@ const getAllSaleInvoice = async (req, res) => {
                   },
                 },
               },
-              where: {
-                date: {
-                  gte: new Date(req.query.startdate),
-                  lte: new Date(req.query.enddate),
-                },
-                user_id: Number(req.query.user),
-                company_id: companyId,
-              },
+              where: listWhere,
             }),
           ]);
         }
@@ -649,13 +629,7 @@ const getAllSaleInvoice = async (req, res) => {
                 profit: true,
               },
 
-              where: {
-                date: {
-                  gte: new Date(req.query.startdate),
-                  lte: new Date(req.query.enddate),
-                },
-                company_id: companyId,
-              },
+              where: listWhere,
             }),
             // get saleInvoice paginated and by start and end date
             prisma.saleInvoice.findMany({
@@ -697,13 +671,7 @@ const getAllSaleInvoice = async (req, res) => {
                   },
                 },
               },
-              where: {
-                date: {
-                  gte: new Date(req.query.startdate),
-                  lte: new Date(req.query.enddate),
-                },
-                company_id: companyId,
-              },
+              where: listWhere,
             }),
           ]);
         } else {
@@ -723,13 +691,7 @@ const getAllSaleInvoice = async (req, res) => {
                 profit: true,
               },
 
-              where: {
-                date: {
-                  gte: new Date(req.query.startdate),
-                  lte: new Date(req.query.enddate),
-                },
-                company_id: companyId,
-              },
+              where: listWhere,
             }),
             // get saleInvoice paginated and by start and end date
             prisma.saleInvoice.findMany({
@@ -769,13 +731,7 @@ const getAllSaleInvoice = async (req, res) => {
                   },
                 },
               },
-              where: {
-                date: {
-                  gte: new Date(req.query.startdate),
-                  lte: new Date(req.query.enddate),
-                },
-                company_id: companyId,
-              },
+              where: listWhere,
             }),
           ]);
         }
@@ -1139,7 +1095,38 @@ const updateSingleSaleInvoice = async (req, res) => {
       return res.status(404).json({ message: 'Sale invoice not found.' });
     }
 
-    // Invoice numbering is managed by document_series; do not allow changing prefix/number here.
+    // Allow editing prefix / invoice number (with uniqueness check)
+    const nextPrefix =
+      req.body.prefix != null && String(req.body.prefix).trim() !== ""
+        ? String(req.body.prefix)
+        : existingInvoice.prefix;
+    const rawNum =
+      req.body.invoiceNumber != null && req.body.invoiceNumber !== ""
+        ? Number(req.body.invoiceNumber)
+        : req.body.invoice_number != null && req.body.invoice_number !== ""
+          ? Number(req.body.invoice_number)
+          : existingInvoice.invoice_number;
+    const nextInvoiceNumber =
+      Number.isFinite(rawNum) && rawNum >= 1
+        ? Math.floor(rawNum)
+        : existingInvoice.invoice_number;
+
+    if (
+      nextPrefix !== existingInvoice.prefix ||
+      nextInvoiceNumber !== existingInvoice.invoice_number
+    ) {
+      const duplicate = await prisma.saleInvoice.findFirst({
+        where: {
+          company_id: companyIdNum,
+          prefix: nextPrefix,
+          invoice_number: nextInvoiceNumber,
+          NOT: { id: existingInvoice.id },
+        },
+      });
+      if (duplicate) {
+        return res.status(400).json({ message: "Invoice number is already taken." });
+      }
+    }
 
     // Verify that all products exist (product model has no company_id; company scope is via product_stock / invoice)
     const productIds = req.body.saleInvoiceProduct.map(p => Number(p.product_id));
@@ -1236,10 +1223,10 @@ const updateSingleSaleInvoice = async (req, res) => {
           },
         },
         note: req.body.note,
-        invoice_number: existingInvoice.invoice_number,
+        invoice_number: nextInvoiceNumber,
         invoice_order_date: req.body.orderDate,
         invoice_order_number: req.body.orderNumber,
-        prefix: existingInvoice.prefix,
+        prefix: nextPrefix,
         // Update the related products in the sale invoice
         saleInvoiceProduct: {
           deleteMany: {}, // Delete existing products before creating new ones

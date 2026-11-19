@@ -365,6 +365,33 @@ const getAllPurchaseInvoice = async (req, res) => {
     const { skip, limit } = getPagination(req.query);
     try {
       // get purchase invoice with pagination and info
+      const listWhere = {
+        date: {
+          gte: new Date(req.query.startdate),
+          lte: new Date(req.query.enddate),
+        },
+        company_id: companyId,
+      };
+      if (req.query.supplier) {
+        const raw = String(req.query.supplier).trim();
+        if (raw) {
+          if (/^\d+$/.test(raw)) {
+            listWhere.supplier_id = Number(raw);
+          } else {
+            // Resolve by name first — more reliable than nested relation filter on aggregate
+            const matchedSuppliers = await prisma.supplier.findMany({
+              where: {
+                company_id: companyId,
+                name: { contains: raw },
+              },
+              select: { id: true },
+            });
+            const ids = matchedSuppliers.map((s) => s.id);
+            listWhere.supplier_id = { in: ids.length ? ids : [-1] };
+          }
+        }
+      }
+
       const [aggregations, purchaseInvoices] = await prisma.$transaction([
         // get info of selected parameter data
         prisma.purchaseInvoice.aggregate({
@@ -377,13 +404,7 @@ const getAllPurchaseInvoice = async (req, res) => {
             due_amount: true,
             paid_amount: true,
           },
-          where: {
-            date: {
-              gte: new Date(req.query.startdate),
-              lte: new Date(req.query.enddate),
-            },
-            company_id: companyId,
-          },
+          where: listWhere,
         }),
         // get purchaseInvoice paginated and by start and end date
         prisma.purchaseInvoice.findMany({
@@ -397,17 +418,12 @@ const getAllPurchaseInvoice = async (req, res) => {
           include: {
             supplier: {
               select: {
+                id: true,
                 name: true,
               },
             },
           },
-          where: {
-            date: {
-              gte: new Date(req.query.startdate),
-              lte: new Date(req.query.enddate),
-            },
-            company_id: companyId,
-          },
+          where: listWhere,
         }),
       ]);
       // modify data to actual data of purchase invoice's current value by adjusting with transactions and returns

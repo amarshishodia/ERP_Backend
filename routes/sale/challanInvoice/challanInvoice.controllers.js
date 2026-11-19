@@ -1,4 +1,4 @@
-const { getPagination } = require("../../../utils/query");
+const { getPagination, getDateRangeFilter } = require("../../../utils/query");
 const { getCompanyId } = require("../../../utils/company");
 const prisma = require("../../../utils/prisma");
 const { allocateDocumentNumber } = require("../../../utils/documentSeries");
@@ -20,6 +20,7 @@ const createSingleChallan = async (req, res) => {
       document_type: "challan",
       series_id: req.body.document_series_id,
       requested_number: req.body.invoiceNumber,
+      requested_prefix: req.body.prefix,
     });
 
     // Check if invoice number is already taken
@@ -260,29 +261,30 @@ const getAllChallan = async (req, res) => {
     }
 
     const { skip, limit } = getPagination(req.query);
-    const startdate = req.query.startdate;
-    const enddate = req.query.enddate;
+    const dateFilter = getDateRangeFilter(req.query);
 
     const challans = await prisma.challanInvoice.findMany({
       where: {
-        date: {
-          gte: new Date(startdate),
-          lte: new Date(enddate),
-        },
+        date: dateFilter,
         company_id: companyId,
+        ...(req.query.user ? { user_id: Number(req.query.user) } : {}),
+        ...(req.query.customer ? { customer_id: Number(req.query.customer) } : {}),
       },
       include: {
         customer: true,
         user: true,
         challanInvoiceProduct: {
           include: {
-            product: true,
+            product: {
+              include: {
+                book_publisher: true,
+                product_currency: true,
+              },
+            },
           },
         },
       },
-      orderBy: {
-        id: "desc",
-      },
+      orderBy: [{ date: "desc" }, { id: "desc" }],
       skip: Number(skip),
       take: Number(limit),
     });
@@ -551,7 +553,38 @@ const updateSingleChallan = async (req, res) => {
       return res.status(404).json({ message: "Challan not found." });
     }
 
-    // Numbering is managed by document_series; do not allow changing prefix/number here.
+    // Allow editing prefix / invoice number (with uniqueness check)
+    const nextPrefix =
+      req.body.prefix != null && String(req.body.prefix).trim() !== ""
+        ? String(req.body.prefix)
+        : existingChallan.prefix;
+    const rawNum =
+      req.body.invoiceNumber != null && req.body.invoiceNumber !== ""
+        ? Number(req.body.invoiceNumber)
+        : req.body.invoice_number != null && req.body.invoice_number !== ""
+          ? Number(req.body.invoice_number)
+          : existingChallan.invoice_number;
+    const nextInvoiceNumber =
+      Number.isFinite(rawNum) && rawNum >= 1
+        ? Math.floor(rawNum)
+        : existingChallan.invoice_number;
+
+    if (
+      nextPrefix !== existingChallan.prefix ||
+      nextInvoiceNumber !== existingChallan.invoice_number
+    ) {
+      const duplicate = await prisma.challanInvoice.findFirst({
+        where: {
+          company_id: companyIdNum,
+          prefix: nextPrefix,
+          invoice_number: nextInvoiceNumber,
+          NOT: { id: existingChallan.id },
+        },
+      });
+      if (duplicate) {
+        return res.status(400).json({ message: "Invoice number is already taken." });
+      }
+    }
 
     // Calculate totals
     let totalSalePrice = 0;
@@ -736,10 +769,10 @@ const updateSingleChallan = async (req, res) => {
           },
         },
         note: req.body.note,
-        invoice_number: existingChallan.invoice_number,
+        invoice_number: nextInvoiceNumber,
         invoice_order_date: req.body.orderDate,
         invoice_order_number: req.body.orderNumber,
-        prefix: existingChallan.prefix,
+        prefix: nextPrefix,
         // Update the related products
         challanInvoiceProduct: {
           deleteMany: {},
